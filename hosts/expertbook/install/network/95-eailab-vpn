@@ -1,0 +1,21 @@
+#!/bin/sh
+# NetworkManager dispatcher: keep the EAILab VPN up on every network except the lab's
+# own Wi-Fi (EAI_lab), where it's pointless, so it's taken down there instead.
+# The VPN password is stored in the system connection, so no prompt is needed.
+# Installed to /etc/NetworkManager/dispatcher.d/95-eailab-vpn (root, mode 755).
+VPN=EAILAB_OpenVPN
+LAB_WIFI=EAI_lab
+iface="$1"; action="$2"
+[ "$action" = up ] || exit 0
+case "$iface" in tun*|wg*|lo|tailscale*|docker*|br-*|veth*|virbr*) exit 0 ;; esac
+case "$CONNECTION_ID" in "$VPN"|lo|docker0|br-*) exit 0 ;; esac
+
+active=$(nmcli -t -f NAME connection show --active)
+if [ "$CONNECTION_ID" = "$LAB_WIFI" ]; then
+    echo "$active" | grep -qx "$VPN" && nmcli connection down id "$VPN" >/dev/null 2>&1
+    exit 0
+fi
+echo "$active" | grep -qx "$VPN" && exit 0
+# Don't block the dispatcher (it has a timeout): connect in the background.
+setsid nmcli --wait 60 connection up id "$VPN" >/dev/null 2>&1 &
+exit 0

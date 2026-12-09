@@ -6,6 +6,7 @@
 #include <fcitx/candidatelist.h>
 #include <fcitx/event.h>
 #include <fcitx/inputcontext.h>
+#include <fcitx/inputmethodengine.h>
 #include <fcitx/inputmethodentry.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
@@ -192,8 +193,12 @@ private:
         sendMessage(json);
     }
 
-    void setCursor(const std::shared_ptr<fcitx::CandidateList> &list, int index) {
-        index = std::clamp(index, 0, std::max(0, list->size() - 1));
+    // Highlight `index` on the current page. Always reads the panel's list afresh: paging
+    // and every cursor move make the engine publish a new list object.
+    void setCursor(fcitx::InputContext *ic, int index) {
+        auto list = ic->inputPanel().candidateList();
+        if (!list || list->empty()) return;
+        index = std::clamp(index, 0, list->size() - 1);
         if (auto *modifiable = list->toCursorModifiable()) {
             modifiable->setCursorIndex(index);
             return;
@@ -202,6 +207,22 @@ private:
             int current = std::max(0, list->cursorIndex());
             while (current < index) { movable->nextCandidate(); ++current; }
             while (current > index) { movable->prevCandidate(); --current; }
+            return;
+        }
+        // fcitx5-rime's list is neither: it is Pageable + BulkCursor, and its
+        // globalCursorIndex() is always -1 (and setting it doesn't refresh the panel).
+        // So step the engine's own highlight with Down / Up, Rime's next / previous
+        // candidate keys; the engine then publishes the updated list itself.
+        if (list->cursorIndex() >= 0) stepCursor(ic, index - list->cursorIndex());
+    }
+
+    void stepCursor(fcitx::InputContext *ic, int steps) {
+        const auto *entry = instance_->inputMethodEntry(ic);
+        auto *engine = instance_->inputMethodEngine(ic);
+        if (!entry || !engine) return;
+        for (int i = 0; i < std::abs(steps); ++i) {
+            fcitx::KeyEvent step(ic, fcitx::Key(steps > 0 ? FcitxKey_Down : FcitxKey_Up));
+            engine->keyEvent(*entry, step);
         }
     }
 
@@ -229,56 +250,91 @@ private:
         }
         auto list = panel.candidateList();
         if (!list || list->empty()) return;
+        const auto fresh = [ic] { return ic->inputPanel().candidateList(); };   // after paging
+        const bool morePastRow = list->size() > 7 || (list->toPageable() && list->toPageable()->hasNext());
         if (!expanded_ && key.check(FcitxKey_Down)) {
             expanded_ = true;
             page_ = 1;
-            if (list->cursorIndex() < 0) setCursor(list, 0);
+            if (list->cursorIndex() < 0) setCursor(ic, 0);
             event.filterAndAccept();
         } else if (!expanded_ && key.check(FcitxKey_Left)) {
-            setCursor(list, std::max(0, list->cursorIndex() - 1));
+            setCursor(ic, std::max(0, list->cursorIndex() - 1));
             event.filterAndAccept();
         } else if (!expanded_ && key.check(FcitxKey_Right)) {
-            setCursor(list, std::min(std::min(6, list->size() - 1), list->cursorIndex() + 1));
+            // Past the 7th item: open the grid on the 8th instead of stopping.
+            if (list->cursorIndex() >= 6 && morePastRow) {
+                expanded_ = true;
+                page_ = 1;
+            }
+            setCursor(ic, expanded_ ? list->cursorIndex() + 1
+                                    : std::min(std::min(6, list->size() - 1), list->cursorIndex() + 1));
+            event.filterAndAccept();
+        } else if (!expanded_ && morePastRow &&
+                   (key.check(FcitxKey_Page_Down) || key.check(FcitxKey_equal))) {
+            // "More": the row shows 7 of a 25-item page, so open the grid on the first
+            // unseen item rather than letting Rime jump to item 26.
+            expanded_ = true;
+            page_ = 1;
+            setCursor(ic, std::min(7, list->size() - 1));
             event.filterAndAccept();
         } else if (expanded_ && key.check(FcitxKey_Escape)) {
             expanded_ = false;
-            setCursor(list, std::min(6, std::max(0, list->cursorIndex())));
+            setCursor(ic, std::min(6, std::max(0, list->cursorIndex())));
             event.filterAndAccept();
         } else if (expanded_ && key.check(FcitxKey_Left)) {
-            setCursor(list, list->cursorIndex() - 1); event.filterAndAccept();
+            // Off the first item: previous page, last item.
+            auto *pageable = list->toPageable();
+            if (list->cursorIndex() <= 0 && pageable && pageable->hasPrev()) {
+                pageable->prev();
+                page_ = std::max(1, page_ - 1);
+                if (auto now = fresh()) setCursor(ic, now->size() - 1);
+            } else {
+                setCursor(ic, list->cursorIndex() - 1);
+            }
+            event.filterAndAccept();
         } else if (expanded_ && key.check(FcitxKey_Right)) {
-            setCursor(list, list->cursorIndex() + 1); event.filterAndAccept();
+            // Off the last item: next page, first item.
+            auto *pageable = list->toPageable();
+            if (list->cursorIndex() >= list->size() - 1 && pageable && pageable->hasNext()) {
+                pageable->next();
+                ++page_;
+                setCursor(ic, 0);
+            } else {
+                setCursor(ic, list->cursorIndex() + 1);
+            }
+            event.filterAndAccept();
         } else if (expanded_ && key.check(FcitxKey_Up)) {
             const int cursor = std::max(0, list->cursorIndex());
             if (cursor >= 5) {
-                setCursor(list, cursor - 5);
+                setCursor(ic, cursor - 5);
             } else if (auto *pageable = list->toPageable(); pageable && pageable->hasPrev()) {
                 const int column = cursor % 5;
                 pageable->prev();
                 page_ = std::max(1, page_ - 1);
-                setCursor(list, std::max(0, list->size() - 5 + column));
+                if (auto now = fresh()) setCursor(ic, std::max(0, now->size() - 5 + column));
             }
             event.filterAndAccept();
         } else if (expanded_ && key.check(FcitxKey_Down)) {
             const int cursor = std::max(0, list->cursorIndex());
             if (cursor + 5 < list->size()) {
-                setCursor(list, cursor + 5);
+                setCursor(ic, cursor + 5);
             } else if (auto *pageable = list->toPageable(); pageable && pageable->hasNext()) {
                 const int column = cursor % 5;
                 pageable->next();
                 ++page_;
-                setCursor(list, std::min(column, std::max(0, list->size() - 1)));
+                setCursor(ic, column);
             }
             event.filterAndAccept();
-        } else if (expanded_ && (key.check(FcitxKey_Page_Up) || key.check(FcitxKey_Page_Down))) {
+        } else if (expanded_ && (key.check(FcitxKey_Page_Up) || key.check(FcitxKey_Page_Down) ||
+                                 key.check(FcitxKey_equal))) {
             if (auto *pageable = list->toPageable()) {
                 if (key.check(FcitxKey_Page_Up) && pageable->hasPrev()) {
                     pageable->prev(); page_ = std::max(1, page_ - 1);
                 }
-                if (key.check(FcitxKey_Page_Down) && pageable->hasNext()) {
+                if (!key.check(FcitxKey_Page_Up) && pageable->hasNext()) {
                     pageable->next(); ++page_;
                 }
-                setCursor(list, 0);
+                setCursor(ic, 0);
             }
             event.filterAndAccept();
         } else if (normalizedKey.states() == fcitx::KeyState::NoState &&

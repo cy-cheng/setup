@@ -69,6 +69,7 @@ FILES=(
     .config/quickshell/modules/Background.qml
     .config/quickshell/modules/TubeGlow.qml
     .config/quickshell/modules/Frame.qml
+    .config/quickshell/modules/MonthCalendar.qml
     .config/quickshell/modules/Reserve.qml
     .config/quickshell/modules/BarContent.qml
     .config/quickshell/modules/DockContent.qml

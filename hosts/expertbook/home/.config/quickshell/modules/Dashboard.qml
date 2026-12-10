@@ -13,7 +13,8 @@ import Quickshell.Services.UPower
 import qs.services
 
 // Dashboard: a drawer that slides down out of the bar under the clock (click the clock,
-// or qs ipc call panels toggle dashboard). Time, media, big gauges, quick toggles.
+// or qs ipc call panels toggle dashboard). Time, month calendar, media, big gauges
+// (volume, light, CPU, temperature, RAM, battery), quick toggles.
 // Esc or a click outside closes it.
 PanelWindow {
     id: dash
@@ -67,7 +68,7 @@ PanelWindow {
         path: "/proc/uptime"
         onLoaded: dash.uptime = parseFloat(text().split(" ")[0]) || 0
     }
-    onOpenChanged: if (open) { uptimeFile.reload(); card.forceActiveFocus(); displayProbe.running = true; }
+    onOpenChanged: if (open) { uptimeFile.reload(); card.forceActiveFocus(); displayProbe.running = true; monthCal.reset(); }
 
     function dur(s) {
         s = Math.max(0, Math.round(s));
@@ -131,6 +132,20 @@ PanelWindow {
                         spacing: 4
                         Label { Layout.alignment: Qt.AlignRight; text: "up " + dash.dur(dash.uptime); color: Theme.muted; font.pixelSize: Theme.textSm }
                         Label { Layout.alignment: Qt.AlignRight; text: dash.batteryLine; color: Theme.faint; font.pixelSize: Theme.textSm; visible: text !== "" }
+                    }
+                }
+
+                // ── Calendar ──
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: monthCal.implicitHeight + 24
+                    radius: Theme.radius
+                    color: Qt.rgba(1, 1, 1, 0.04)
+                    border.color: Theme.line
+                    MonthCalendar {
+                        id: monthCal
+                        anchors { left: parent.left; right: parent.right; top: parent.top; margins: 12 }
+                        today: Sys.zoned(clock.date)
                     }
                 }
 
@@ -267,6 +282,15 @@ PanelWindow {
                         text: Math.round(Sys.cpu * 100)
                         name: "CPU"; icon: "memory"
                         tint: Sys.cpu > 0.85 ? Theme.amber : Theme.fg
+                    }
+                    DashGauge { // CPU package temperature: 30 °C empty .. 100 °C full
+                        readonly property real t: Sys.cpuTemp
+                        value: Math.max(0, Math.min(1, (t - 30) / 70))
+                        text: t > 0 ? Math.round(t) + "°" : "—"
+                        name: "Temp"; icon: "thermostat"
+                        tint: t >= 95 ? Theme.red : t >= 80 ? Theme.amber : Theme.fg
+                        tip: "CPU " + Math.round(t) + " °C"
+                             + (Sys.fan1 || Sys.fan2 ? " · fans " + Sys.fan1 + " / " + Sys.fan2 + " rpm" : "")
                     }
                     DashGauge {
                         value: Sys.mem

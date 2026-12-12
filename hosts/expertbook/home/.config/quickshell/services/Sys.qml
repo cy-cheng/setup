@@ -212,29 +212,24 @@ Singleton {
         }
     }
 
-    // ── Temperature: CPU package (coretemp "Package id 0") and fan speeds ──
-    // hwmon numbers change between boots, so the files are looked up once by name.
+    // ── Temperature: CPU package (coretemp "Package id 0") ──
+    // hwmon numbers change between boots, so the file is looked up once by name.
+    // No fan speeds: asus-nb-wmi fan*_input is an ACPI/EC call that can take 15-25 s
+    // of kernel time per read; polling it pinned a core and made input stutter.
     property real cpuTemp: 0                    // °C, 0 until read
-    property int fan1: 0                        // rpm (asus hwmon: CPU fan, GPU fan)
-    property int fan2: 0
     property string tempPath: ""
-    property var fanPaths: []
     Process {
         id: sensorFind
         running: true
         command: ["sh", "-c", "for h in /sys/class/hwmon/hwmon*; do "
             + "if [ \"$(cat $h/name 2>/dev/null)\" = coretemp ]; then for l in $h/temp*_label; do "
-            + "[ \"$(cat $l)\" = 'Package id 0' ] && echo \"temp ${l%_label}_input\"; done; fi; "
-            + "for f in $h/fan*_input; do [ -f \"$f\" ] && echo \"fan $f\"; done; done"]
+            + "[ \"$(cat $l)\" = 'Package id 0' ] && echo \"temp ${l%_label}_input\"; done; fi; done"]
         stdout: StdioCollector {
             onStreamFinished: {
-                const fans = [];
                 for (const line of text.trim().split("\n")) {
                     const [kind, path] = line.split(" ");
                     if (kind === "temp" && !root.tempPath) root.tempPath = path;
-                    else if (kind === "fan") fans.push(path);
                 }
-                root.fanPaths = fans;
             }
         }
     }
@@ -243,12 +238,8 @@ Singleton {
         path: root.tempPath
         onLoaded: { const v = parseInt(text()); if (!isNaN(v)) root.cpuTemp = v / 1000; }
     }
-    FileView { id: fan1File; path: root.fanPaths[0] ?? ""; onLoaded: root.fan1 = parseInt(text()) || 0 }
-    FileView { id: fan2File; path: root.fanPaths[1] ?? ""; onLoaded: root.fan2 = parseInt(text()) || 0 }
     function readSensors() {
         if (root.tempPath) tempFile.reload();
-        if (root.fanPaths.length > 0) fan1File.reload();
-        if (root.fanPaths.length > 1) fan2File.reload();
     }
 
     Timer {
@@ -273,6 +264,6 @@ Singleton {
         function set(profile: string): void { root.setProfileTo(profile); }
         function screen(state: string): void { root.screenOff = state === "off"; }   // from hypridle (screen off / on)
         function battery(): string { return Math.round(root.batteryPct) + "% onBattery=" + root.onBattery + " screenOff=" + root.screenOff; }
-        function sensors(): string { return "cpu " + root.cpuTemp.toFixed(1) + " °C, fans " + root.fan1 + " / " + root.fan2 + " rpm"; }
+        function sensors(): string { return "cpu " + root.cpuTemp.toFixed(1) + " °C"; }
     }
 }

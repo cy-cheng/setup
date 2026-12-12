@@ -289,8 +289,7 @@ PanelWindow {
                         text: t > 0 ? Math.round(t) + "°" : "—"
                         name: "Temp"; icon: "thermostat"
                         tint: t >= 95 ? Theme.red : t >= 80 ? Theme.amber : Theme.fg
-                        tip: "CPU " + Math.round(t) + " °C"
-                             + (Sys.fan1 || Sys.fan2 ? " · fans " + Sys.fan1 + " / " + Sys.fan2 + " rpm" : "")
+                        tip: "CPU package " + Math.round(t) + " °C"
                     }
                     DashGauge {
                         value: Sys.mem
